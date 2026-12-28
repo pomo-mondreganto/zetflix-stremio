@@ -30,8 +30,7 @@ xcrun stapler validate "$APP"
 # Re-zip the stapled app and rebuild the DMG so both carry the ticket.
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
-rm -f "$DMG"
-hdiutil create -volname "Zetflix" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
+"$ROOT/scripts/make-dmg.sh" "$APP" "$DMG"
 
 echo "Notarizing DMG..."
 xcrun notarytool submit "$DMG" \

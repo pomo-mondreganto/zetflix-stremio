@@ -158,7 +158,7 @@ codesign --verify --deep --strict --verbose=1 "$APP"
 # --- Package -----------------------------------------------------------------
 rm -f "$DIST/$APP_NAME-$VERSION.zip" "$DIST/$APP_NAME-$VERSION.dmg"
 ditto -c -k --keepParent "$APP" "$DIST/$APP_NAME-$VERSION.zip"
-hdiutil create -volname "$APP_NAME" -srcfolder "$APP" -ov -format UDZO "$DIST/$APP_NAME-$VERSION.dmg" >/dev/null
+"$ROOT/scripts/make-dmg.sh" "$APP" "$DIST/$APP_NAME-$VERSION.dmg"
 
 echo "Built:"
 ls -lh "$DIST/$APP_NAME-$VERSION.zip" "$DIST/$APP_NAME-$VERSION.dmg" "$APP/Contents/MacOS/Zetflix"
