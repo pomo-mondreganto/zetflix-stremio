@@ -20,7 +20,7 @@ import (
 	"unicode"
 )
 
-var version = "1.1.0"
+var version = "1.1.1"
 
 type App struct {
 	cfg     *Config
@@ -110,8 +110,6 @@ func sendHTML(w http.ResponseWriter, html string) {
 }
 
 func landingPage(manifestURL string) string {
-	stremioURL := strings.TrimPrefix(manifestURL, "http://")
-	stremioURL = strings.TrimPrefix(stremioURL, "https://")
 	const page = `<!doctype html>
 <html lang="ru">
 <head>
@@ -124,8 +122,8 @@ func landingPage(manifestURL string) string {
     h1 { margin: 0 0 8px; font-size: 28px; }
     p { color:#b7b9c0; line-height:1.5; }
     code, a.btn { display:block; background:#1a1d24; border:1px solid #2a2f3a; border-radius:10px; padding:14px 16px; margin:10px 0; word-break:break-all; }
-    code { color:#9be7a1; }
-    a.btn { color:#fff; text-decoration:none; text-align:center; font-weight:600; background:#b91d47; border-color:#b91d47; }
+    code { color:#9be7a1; cursor:pointer; }
+    a.btn { color:#fff; text-decoration:none; text-align:center; font-weight:600; background:#b91d47; border-color:#b91d47; cursor:pointer; }
     a.btn:hover { filter:brightness(1.08); }
     .muted { font-size:13px; color:#7c808a; }
   </style>
@@ -134,14 +132,35 @@ func landingPage(manifestURL string) string {
   <div class="wrap">
     <h1>Zetflix → Stremio</h1>
     <p>Аддон для просмотра фильмов и сериалов Zetflix в Stremio.</p>
-    <a class="btn" href="stremio://__STREMIO_URL__">Установить в Stremio</a>
-    <p>Или вставьте ссылку на манифест вручную (Stremio → Addons → Install from URL):</p>
-    <code>__MANIFEST_URL__</code>
-    <p class="muted">Этот сервер должен быть доступен с устройства, где запущен Stremio. Потоки отдаются напрямую с CDN источника.</p>
+    <a class="btn" id="copy" href="#">Скопировать ссылку на манифест</a>
+    <p>Откройте Stremio → Addons → Add addon → <b>Install from URL</b> и вставьте ссылку (обязательно с <code style="display:inline;padding:1px 4px;margin:0;border:0;background:transparent">http://</code>):</p>
+    <code id="manifest">__MANIFEST_URL__</code>
+    <p class="muted">Нажмите на ссылку, чтобы скопировать её. Этот сервер должен быть доступен с устройства, где запущен Stremio. Потоки отдаются напрямую с CDN источника.</p>
   </div>
+  <script>
+    const btn = document.getElementById('copy');
+    const manifest = document.getElementById('manifest');
+    async function copyManifest(e) {
+      if (e) e.preventDefault();
+      const text = manifest.textContent.trim();
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Скопировано';
+        setTimeout(() => { btn.textContent = 'Скопировать ссылку на манифест'; }, 1600);
+      } catch (err) {
+        const range = document.createRange();
+        range.selectNodeContents(manifest);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+    btn.addEventListener('click', copyManifest);
+    manifest.addEventListener('click', copyManifest);
+  </script>
 </body>
 </html>`
-	return strings.ReplaceAll(strings.ReplaceAll(page, "__STREMIO_URL__", stremioURL), "__MANIFEST_URL__", manifestURL)
+	return strings.ReplaceAll(page, "__MANIFEST_URL__", manifestURL)
 }
 
 func requestProtoHost(r *http.Request, cfg *Config) (string, string) {

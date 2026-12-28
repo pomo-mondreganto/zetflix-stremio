@@ -76,9 +76,15 @@ window provide:
 - **Logs** — tail `~/Library/Logs/zetflix-stremio.log`.
 - **Updates** — Sparkle update checks from GitHub Releases.
 
-Install the addon in Stremio via the app's **Open Installer Page** button, or
-add `http://127.0.0.1:7077/manifest.json` manually (Stremio → Addons → Install
-from URL).
+Install the addon in Stremio: use the app's **Copy Addon URL** button (or the
+installer page's copy button), then open Stremio → Addons → Add addon →
+**Install from URL** and paste:
+
+```
+http://127.0.0.1:7077/manifest.json
+```
+
+Include the `http://` scheme — Stremio will otherwise try HTTPS.
 
 Default audio prefers a track labelled `Original`/`Оригинал`, then English, then
 the first track. Stremio's native player exposes the audio picker.
