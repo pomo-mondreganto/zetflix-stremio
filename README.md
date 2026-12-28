@@ -5,9 +5,9 @@ player embed into direct HLS streams, and serves them to Stremio.
 
 ## macOS app (recommended)
 
-The project ships a native SwiftUI menu-bar app that bundles the Node daemon,
+The project ships a native SwiftUI menu-bar app that bundles the Go daemon,
 a full-featured static ffmpeg (Jellyfin build with VideoToolbox/AudioToolbox)
-and Sparkle auto-updates.
+and Sparkle auto-updates. No Node or Rust runtime is required.
 
 ```bash
 ./scripts/build-macos-app.sh   # -> dist/Zetflix.app, .zip, .dmg
@@ -29,21 +29,26 @@ The app adds a menu-bar icon and a settings window:
 - **Updates**: Sparkle update check driven by GitHub Releases.
 
 When the service is installed from the app, the LaunchAgent points at the
-bundled `Contents/Resources/daemon/{node,ffmpeg,src}` inside the app. Keep the
-app in a stable location (e.g. `/Applications/Zetflix.app`); if you move it,
-open Settings and press **Save & Restart**.
+bundled `Contents/Resources/daemon/{zetflix-daemon,ffmpeg}` inside the app.
+Keep the app in a stable location (e.g. `/Applications/Zetflix.app`); if you
+move it, open Settings and press **Save & Restart**.
 
-The daemon remains Node (the source is ~80 KB; idle usage is ~0% CPU and
-~230 MB RSS) because transcoding, not the HTTP proxy, dominates CPU; Rust
-would reduce idle memory to ~20 MB but not make encoding faster. The app shell
-is structured so the daemon can be swapped later without changing the UI.
+The daemon is a single Go binary (~10 MB) that scrapes the site with
+`goquery`, proxies HLS, and orchestrates DASH prefetch + ffmpeg. It replaces
+the old ~115 MB bundled Node runtime. Every outbound HTTP request and ffmpeg
+invocation receives a context derived from the request, DASH session, or app
+shutdown context; no detached `http.Get` or `exec.Command` calls exist.
+Go was chosen over Rust because the workload is I/O/orchestration and the
+stdlib + goroutines keep the implementation simpler; the binary and memory
+savings versus Rust are small compared with dropping Node, and playback speed
+is dominated by hardware ffmpeg encoding.
 
 ### Releases and Sparkle (GitHub Releases only)
 
 The workflow in `.github/workflows/release.yml` publishes everything as
 GitHub Release assets, so no separate update server is needed:
 
-- tag `v1.2.3` and push → builds an arm64 app with bundled Node + Jellyfin
+- tag `v1.2.3` and push → builds an arm64 app with the Go daemon + Jellyfin
   ffmpeg, signs/notarizes when credentials are provided, generates a signed
   `appcast.xml`, and uploads `Zetflix-1.2.3.zip`, `Zetflix-1.2.3.dmg` and
   `appcast.xml` to the release.
@@ -62,16 +67,24 @@ GitHub Release assets, so no separate update server is needed:
 - Build locally with your repo slug so Sparkle points at the right feed:
   `GITHUB_REPOSITORY=owner/repo ./scripts/build-macos-app.sh`.
 
-The workflow currently targets **Apple Silicon (arm64)**. Local builds use the
-Node and ffmpeg found on the machine (Stremio's bundled ffmpeg is preferred if
-`FFMPEG_PATH` is unset).
+The workflow currently targets **Apple Silicon (arm64)** and uses Go stable +
+Swift. Local builds need `go` and use the ffmpeg found on the machine
+(Stremio's bundled ffmpeg is preferred if `FFMPEG_PATH` is unset).
 
 ## Run
 
 ```bash
-npm install
-npm start
+cd daemon
+go build -o zetflix-daemon .
+./zetflix-daemon
 # listening on http://localhost:7077
+```
+
+Tests:
+
+```bash
+cd daemon && go test ./...
+python3 test/smoke.py ./daemon/zetflix-daemon   # live end-to-end smoke test
 ```
 
 Install in Stremio:
@@ -91,6 +104,7 @@ Environment variables:
 | `ZETFLIX_BASE` | `https://zetflix.run/` | Preferred mirror                  |
 | `ZETFLIX_TZ`   | `Europe/Moscow`  | Timezone used for dated mirror names    |
 | `ZF_FFMPEG`    | auto             | ffmpeg binary (bundled in the app)      |
+| `ZF_CACHE_ROOT` | system temp `/zetflix-stremio-hls` | DASH/HLS session cache |
 | `ZF_VIDEO_CODEC` | `h264` (app: `hevc`) | `h264` or `hevc` (VideoToolbox)  |
 | `ZF_VIDEO_BITRATE` | `8M` / `4M` (HEVC) | Target video bitrate               |
 
@@ -118,9 +132,9 @@ launchctl bootout user/$(id -u)/org.zetflix.stremio
 rm ~/Library/LaunchAgents/org.zetflix.stremio.plist
 ```
 
-The plist pins the mise `lts` Node path and binds `127.0.0.1:7077`. Edit
-`deploy/org.zetflix.stremio.plist` and re-run the install script if you move the
-repo, change Node, or want `HOST=0.0.0.0` for LAN access.
+`install-launchd.sh` builds `daemon/zetflix-daemon` and installs a plist that
+pins that binary and binds `127.0.0.1:7077`. Re-run the script after updating
+the daemon, or edit the plist if you want `HOST=0.0.0.0` for LAN access.
 
 ## What's implemented
 
@@ -208,15 +222,15 @@ publicly hosted instance isn't an open proxy.
 
 ## Files
 
-- `src/zetflix.js` — mirror resolution, scraping, embed parsing, stream
-  resolution, caching.
-- `src/server.js` — Stremio addon HTTP routes + HLS/DASH proxy.
+- `daemon/` — Go daemon: mirror resolution, scraping, embed parsing, stream
+  resolution, caching, Stremio HTTP routes, HLS proxy, DASH prefetch and ffmpeg
+  session management. All requests/commands are context-bound.
 - `app/` — SwiftUI menu-bar app (SwiftPM + Sparkle).
-- `scripts/build-macos-app.sh` — bundles app, Node, ffmpeg, Sparkle; signs and
-  packages `.zip`/`.dmg`.
+- `scripts/build-macos-app.sh` — bundles app, Go binary, ffmpeg, Sparkle; signs
+  and packages `.zip`/`.dmg`.
 - `scripts/notarize-macos-app.sh` — optional notarization/staple.
 - `.github/workflows/release.yml` — tag-triggered GitHub Release + appcast.
-- `test/smoke.mjs` — end-to-end test against the live site (`npm test`).
+- `test/smoke.py` — live end-to-end smoke test (Python stdlib, no Node).
 
 ## HQ DASH remux details
 

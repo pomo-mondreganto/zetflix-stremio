@@ -27,8 +27,7 @@ struct AppSettings: Codable, Equatable {
 
 struct DaemonPaths {
     let daemonDir: URL
-    let node: URL
-    let serverJS: URL
+    let binary: URL
     let ffmpeg: URL
     let workingDirectory: URL
 
@@ -36,18 +35,18 @@ struct DaemonPaths {
         guard let resourceURL = Bundle.main.resourceURL else { return nil }
         let daemon = resourceURL.appendingPathComponent("daemon", isDirectory: true)
         let fm = FileManager.default
+        let binary = daemon.appendingPathComponent("zetflix-daemon")
+        let ffmpeg = daemon.appendingPathComponent("ffmpeg")
         guard
-            fm.fileExists(atPath: daemon.appendingPathComponent("node").path),
-            fm.fileExists(atPath: daemon.appendingPathComponent("src/server.js").path),
-            fm.fileExists(atPath: daemon.appendingPathComponent("ffmpeg").path)
+            fm.isExecutableFile(atPath: binary.path),
+            fm.isExecutableFile(atPath: ffmpeg.path)
         else {
             return nil
         }
         return DaemonPaths(
             daemonDir: daemon,
-            node: daemon.appendingPathComponent("node"),
-            serverJS: daemon.appendingPathComponent("src/server.js"),
-            ffmpeg: daemon.appendingPathComponent("ffmpeg"),
+            binary: binary,
+            ffmpeg: ffmpeg,
             workingDirectory: daemon
         )
     }

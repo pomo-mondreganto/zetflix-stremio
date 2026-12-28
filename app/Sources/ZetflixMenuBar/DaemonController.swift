@@ -84,8 +84,7 @@ final class DaemonController {
             <string>\(label)</string>
             <key>ProgramArguments</key>
             <array>
-                <string>\(xmlEscape(paths.node.path))</string>
-                <string>\(xmlEscape(paths.serverJS.path))</string>
+                <string>\(xmlEscape(paths.binary.path))</string>
             </array>
             <key>WorkingDirectory</key>
             <string>\(xmlEscape(paths.workingDirectory.path))</string>

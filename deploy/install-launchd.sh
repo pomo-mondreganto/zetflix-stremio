@@ -9,7 +9,8 @@ LABEL="org.zetflix.stremio"
 UID_NUM="$(id -u)"
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-cp "$PLIST_SRC" "$PLIST_DST"
+( cd "$REPO_DIR/daemon" && go build -trimpath -ldflags "-s -w" -o zetflix-daemon . )
+sed "s|/Users/rnikitin/repos/zetflix-stremio|$REPO_DIR|g" "$PLIST_SRC" > "$PLIST_DST"
 chmod 644 "$PLIST_DST"
 plutil -lint "$PLIST_DST"
 

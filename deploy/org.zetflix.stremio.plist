@@ -7,8 +7,7 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/rnikitin/.local/share/mise/installs/node/lts/bin/node</string>
-    <string>src/server.js</string>
+    <string>/Users/rnikitin/repos/zetflix-stremio/daemon/zetflix-daemon</string>
   </array>
 
   <key>WorkingDirectory</key>
@@ -22,8 +21,6 @@
 
   <key>EnvironmentVariables</key>
   <dict>
-    <key>NODE_ENV</key>
-    <string>production</string>
     <key>HOST</key>
     <string>127.0.0.1</string>
     <key>PORT</key>

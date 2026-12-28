@@ -22,32 +22,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-go@v5
         with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: npm ci
+          go-version: stable
+          cache-dependency-path: daemon/go.sum
 
       - name: Determine version
         id: meta
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="$(node -p "require('./package.json').version")"
-          fi
+          VERSION="${GITHUB_REF_NAME#v}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
 
-      - name: Download bundled Node (arm64)
+      - name: Run Go tests
         run: |
-          NODE_VERSION=$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["version"] for x in d if x["lts"] and "osx-arm64-tar" in x["files"]))')
-          echo "Using Node $NODE_VERSION"
-          curl -fsSL -o "$RUNNER_TEMP/node.tar.gz" "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-arm64.tar.gz"
-          mkdir -p "$RUNNER_TEMP/node"
-          tar -xzf "$RUNNER_TEMP/node.tar.gz" -C "$RUNNER_TEMP/node" --strip-components=1
-          echo "NODE_PATH=$RUNNER_TEMP/node/bin/node" >> "$GITHUB_ENV"
+          cd daemon
+          go test ./...
 
       - name: Download bundled ffmpeg (arm64, full Jellyfin build)
         run: |

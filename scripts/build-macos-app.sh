@@ -4,7 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Zetflix"
-VERSION="${VERSION:-$(node -p "require('$ROOT/package.json').version")}"
+VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)}"
+VERSION="${VERSION:-1.0.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 TARGET_ARCH="${TARGET_ARCH:-$(uname -m)}"
 GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
@@ -21,12 +22,17 @@ if [[ -z "$SU_FEED_URL" ]]; then
   fi
 fi
 
-# --- Locate Node runtime -----------------------------------------------------
-NODE_BIN="${NODE_PATH:-$(command -v node || true)}"
-if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
-  echo "error: node not found (set NODE_PATH)" >&2
+# --- Locate Go toolchain -----------------------------------------------------
+GO_BIN="${GO_BIN:-$(command -v go || true)}"
+if [[ -z "$GO_BIN" || ! -x "$GO_BIN" ]]; then
+  echo "error: go not found (install Go or set GO_BIN)" >&2
   exit 1
 fi
+case "$TARGET_ARCH" in
+  arm64) GO_ARCH=arm64 ;;
+  x86_64|amd64) GO_ARCH=amd64 ;;
+  *) echo "error: unsupported TARGET_ARCH=$TARGET_ARCH" >&2; exit 1 ;;
+esac
 
 # --- Locate full-featured ffmpeg with VideoToolbox/AudioToolbox -------------
 FFMPEG_BIN="${FFMPEG_PATH:-}"
@@ -57,7 +63,7 @@ if ! "$FFMPEG_BIN" -hide_banner -encoders 2>/dev/null | grep -q "aac_at"; then
 fi
 
 echo "Building Zetflix $VERSION ($BUILD_NUMBER) for $TARGET_ARCH"
-echo "  node:   $NODE_BIN ($(file -b "$NODE_BIN" | cut -d, -f1-2))"
+echo "  go:     $GO_BIN ($("$GO_BIN" version))"
 echo "  ffmpeg: $FFMPEG_BIN"
 
 # --- Build Swift menu-bar app ------------------------------------------------
@@ -98,13 +104,15 @@ cp "$APP_BIN" "$APP/Contents/MacOS/Zetflix"
 cp -R "$SPARKLE_FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$ROOT/app/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
-# Daemon payload (Node source + dependencies + bundled runtime + ffmpeg)
-cp -R "$ROOT/src" "$APP/Contents/Resources/daemon/src"
-cp "$ROOT/package.json" "$APP/Contents/Resources/daemon/package.json"
-cp -R "$ROOT/node_modules" "$APP/Contents/Resources/daemon/node_modules"
-cp -L "$NODE_BIN" "$APP/Contents/Resources/daemon/node"
+# Daemon payload (single Go binary + bundled ffmpeg)
+(
+  cd "$ROOT/daemon"
+  CGO_ENABLED=0 GOOS=darwin GOARCH="$GO_ARCH" "$GO_BIN" build \
+    -trimpath -ldflags="-s -w -X main.version=$VERSION" \
+    -o "$APP/Contents/Resources/daemon/zetflix-daemon" .
+)
 cp -L "$FFMPEG_BIN" "$APP/Contents/Resources/daemon/ffmpeg"
-chmod +x "$APP/Contents/Resources/daemon/node" "$APP/Contents/Resources/daemon/ffmpeg"
+chmod +x "$APP/Contents/Resources/daemon/zetflix-daemon" "$APP/Contents/Resources/daemon/ffmpeg"
 
 # Info.plist
 python3 - "$ROOT/app/Info.plist.template" "$APP/Contents/Info.plist" \
@@ -130,7 +138,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
   sign_item() {
     codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$1"
   }
-  codesign --force --options runtime --timestamp --entitlements "$ROOT/app/node.entitlements" --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/daemon/node"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/daemon/zetflix-daemon"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/daemon/ffmpeg"
   # Sign Sparkle inside-out, preserving Sparkle's own helper entitlements.
   sign_item "$FW/Versions/B/Autoupdate"
