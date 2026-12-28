@@ -29,6 +29,11 @@ cask "zetflix" do
 
   app "Zetflix.app"
 
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Zetflix.app"]
+  end
+
   uninstall launchctl: "org.zetflix.stremio",
             quit:      "org.zetflix.stremio.app"
 

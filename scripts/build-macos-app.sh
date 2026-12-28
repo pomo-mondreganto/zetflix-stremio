@@ -12,7 +12,6 @@ GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
 
 SU_FEED_URL="${SU_FEED_URL:-}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-kd4V9ZDI3buC7n7aTn9uk0fJvhqjrakzZEy9AyduM8g=}"
-SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 
 if [[ -z "$SU_FEED_URL" ]]; then
   if [[ -n "$GITHUB_REPOSITORY" ]]; then
@@ -132,27 +131,8 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Zetflix" 2>/dev/null || true
 
 # --- Sign --------------------------------------------------------------------
-if [[ -n "$SIGN_IDENTITY" ]]; then
-  echo "Signing with: $SIGN_IDENTITY"
-  FW="$APP/Contents/Frameworks/Sparkle.framework"
-  sign_item() {
-    codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$1"
-  }
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/daemon/zetflix-daemon"
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/Resources/daemon/ffmpeg"
-  # Sign Sparkle inside-out, preserving Sparkle's own helper entitlements.
-  sign_item "$FW/Versions/B/Autoupdate"
-  sign_item "$FW/Versions/B/Updater.app/Contents/MacOS/Updater"
-  sign_item "$FW/Versions/B/Updater.app"
-  sign_item "$FW/Versions/B/XPCServices/Installer.xpc"
-  sign_item "$FW/Versions/B/XPCServices/Downloader.xpc"
-  sign_item "$FW/Versions/B/Sparkle"
-  sign_item "$FW"
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
-else
-  echo "Ad-hoc signing (set SIGN_IDENTITY for a Developer ID build)"
-  codesign --force --deep --sign - "$APP"
-fi
+echo "Ad-hoc signing"
+codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP"
 
 # --- Package -----------------------------------------------------------------

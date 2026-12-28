@@ -15,8 +15,8 @@ brew install --cask pomo-mondreganto/zetflix/zetflix
 ```
 
 Homebrew automatically taps `pomo-mondreganto/zetflix` and installs the app into
-`/Applications`. Because Homebrew downloads through `curl`, the app is not
-browser-quarantined, so it opens normally without `xattr` or Gatekeeper prompts.
+`/Applications`. The cask clears macOS's download quarantine automatically, so
+the app opens normally without any `xattr` command or Gatekeeper prompt.
 Sparkle handles all future updates (`auto_updates true`).
 
 Equivalent two-step form:
@@ -42,10 +42,8 @@ Download the latest DMG from
 [GitHub Releases](https://github.com/pomo-mondreganto/zetflix-stremio/releases/latest),
 drag **Zetflix** onto the **Applications** shortcut, and open it.
 
-> **Note:** releases are currently ad-hoc signed rather than notarized with an
-> Apple Developer ID. Browser-downloaded DMGs are quarantined by macOS and may
-> be blocked by Gatekeeper. The Homebrew path above avoids this; notarization
-> can be enabled in the release workflow once Developer ID secrets are added.
+> **Note:** macOS may block a browser-downloaded app that has been quarantined.
+> The Homebrew path above is recommended for a clean one-command install.
 
 ### Build from source
 
@@ -197,12 +195,6 @@ SwiftUI app.
 - Sparkle public key: `kd4V9ZDI3buC7n7aTn9uk0fJvhqjrakzZEy9AyduM8g=`.
   The private key is kept locally in `.sparkle/ed_key` (gitignored) and must be
   set as the GitHub secret `SPARKLE_PRIVATE_KEY`; the appcast is signed with it.
-- Optional Developer ID signing/notarization secrets:
-  `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`,
-  `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID`. When present, the workflow signs all
-  nested binaries and the Sparkle framework, notarizes, and staples both the app
-  and DMG.
-
 Homebrew cask maintenance (after a release asset exists):
 
 ```bash
@@ -224,15 +216,14 @@ The tap lives at `pomo-mondreganto/homebrew-zetflix`; the cask marks
 - `scripts/build-macos-app.sh` — builds and packages app/DMG/zip.
 - `scripts/make-dmg.sh` — creates the drag-install DMG.
 - `scripts/make-cask.sh` — generates the Homebrew cask with the DMG checksum.
-- `scripts/notarize-macos-app.sh` — optional notarization/stapling.
 - `deploy/` — manual LaunchAgent template and installer.
 - `.github/workflows/release.yml` — tag-triggered release pipeline.
 - `test/smoke.py` — live end-to-end smoke test.
 
 ## Known limitations
 
-- Releases are currently ad-hoc signed; direct browser DMG downloads can be
-  blocked by Gatekeeper until Developer ID notarization secrets are configured.
+- Direct browser DMG downloads can be blocked by Gatekeeper; use the Homebrew
+  cask for a clean install.
 - Search returns the first results page (the site does not expose further
   search pages through the app's flow).
 - All video/audio traffic is proxied through the local daemon because CDN URLs
