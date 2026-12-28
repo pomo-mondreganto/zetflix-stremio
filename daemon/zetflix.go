@@ -169,17 +169,6 @@ func (z *Zetflix) setActiveBase(base string) {
 	z.baseMu.Unlock()
 }
 
-func strPtr(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-func intPtr(n int) *int {
-	return &n
-}
-
 func absURL(href, base string) (string, bool) {
 	if href == "" {
 		return "", false

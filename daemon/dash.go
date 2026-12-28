@@ -132,17 +132,6 @@ func (s *DashSession) markAborted() {
 	}
 }
 
-func (s *DashSession) setFailed(msg string) {
-	s.stateMu.Lock()
-	if s.status != "failed" {
-		s.status = "failed"
-		s.errMsg = msg
-	}
-	s.running = false
-	s.pid = 0
-	s.stateMu.Unlock()
-}
-
 type MpdVideo struct {
 	Index     int
 	Width     int
@@ -1096,8 +1085,4 @@ func (m *DashManager) killAll() {
 	for _, s := range sessions {
 		s.markAborted()
 	}
-}
-
-func (m *DashManager) sessionForBase(key string) *DashSession {
-	return m.getSession(key)
 }

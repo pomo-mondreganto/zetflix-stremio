@@ -4,5 +4,4 @@ dist/
 app/.build/
 app/.swiftpm/
 .DS_Store
-node_modules/
 daemon/zetflix-daemon
