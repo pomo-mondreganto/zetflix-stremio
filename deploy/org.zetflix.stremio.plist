@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.zetflix.stremio</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/rnikitin/.local/share/mise/installs/node/lts/bin/node</string>
+    <string>src/server.js</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/rnikitin/repos/zetflix-stremio</string>
+
+  <!-- Run in the per-user Background session (user/<uid>), not the Aqua GUI
+       session. This keeps the service running even when the GUI session is
+       idle or in on-demand-only mode. -->
+  <key>LimitLoadToSessionType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>HOST</key>
+    <string>127.0.0.1</string>
+    <key>PORT</key>
+    <string>7077</string>
+    <key>ZETFLIX_TZ</key>
+    <string>Europe/Moscow</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/rnikitin/Library/Logs/zetflix-stremio.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/rnikitin/Library/Logs/zetflix-stremio.err.log</string>
+</dict>
+</plist>

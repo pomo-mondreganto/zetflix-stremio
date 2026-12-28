@@ -1,0 +1,131 @@
+name: Release macOS app
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+  MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+  KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+  APPLE_ID: ${{ secrets.APPLE_ID }}
+  APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Determine version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+
+      - name: Download bundled Node (arm64)
+        run: |
+          NODE_VERSION=$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["version"] for x in d if x["lts"] and "osx-arm64-tar" in x["files"]))')
+          echo "Using Node $NODE_VERSION"
+          curl -fsSL -o "$RUNNER_TEMP/node.tar.gz" "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-arm64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/node"
+          tar -xzf "$RUNNER_TEMP/node.tar.gz" -C "$RUNNER_TEMP/node" --strip-components=1
+          echo "NODE_PATH=$RUNNER_TEMP/node/bin/node" >> "$GITHUB_ENV"
+
+      - name: Download bundled ffmpeg (arm64, full Jellyfin build)
+        run: |
+          BASE="https://repo.jellyfin.org/files/ffmpeg/macos/latest-7.x/arm64"
+          FILE=$(curl -fsSL "$BASE/" | grep -oE 'href="[^"]+\.tar\.xz"' | head -1 | sed 's/href="//;s/"//')
+          echo "Using $FILE"
+          curl -fsSL -o "$RUNNER_TEMP/ffmpeg.tar.xz" "$BASE/$FILE"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          tar -xf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg"
+          BIN=$(find "$RUNNER_TEMP/ffmpeg" -type f -name ffmpeg | head -1)
+          chmod +x "$BIN"
+          "$BIN" -hide_banner -encoders 2>/dev/null | grep -q h264_videotoolbox
+          "$BIN" -hide_banner -encoders 2>/dev/null | grep -q hevc_videotoolbox
+          "$BIN" -hide_banner -encoders 2>/dev/null | grep -q aac_at
+          echo "FFMPEG_PATH=$BIN" >> "$GITHUB_ENV"
+
+      - name: Import Developer ID certificate (optional)
+        if: env.MACOS_CERT_P12 != ''
+        run: |
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/{print $2; exit}')
+          if [[ -z "$IDENTITY" ]]; then
+            echo "No Developer ID Application identity found" >&2
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "Importing certificate for identity $IDENTITY"
+
+      - name: Build app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          TARGET_ARCH: arm64
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: ./scripts/build-macos-app.sh
+
+      - name: Notarize (optional)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/notarize-macos-app.sh
+
+      - name: Generate Sparkle appcast
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
+            echo "::error::Add the SPARKLE_PRIVATE_KEY repository secret (contents of .sparkle/ed_key)."
+            exit 1
+          fi
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_key"
+          chmod 600 "$RUNNER_TEMP/sparkle_key"
+          rm -rf release
+          mkdir -p release
+          cp "dist/Zetflix-${VERSION}.zip" release/
+          GENERATE="app/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
+          "$GENERATE" \
+            --ed-key-file "$RUNNER_TEMP/sparkle_key" \
+            --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/" \
+            -o release/appcast.xml release
+          grep -q 'sparkle:edSignature=' release/appcast.xml
+          cat release/appcast.xml
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Zetflix ${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist/Zetflix-${{ steps.meta.outputs.version }}.zip
+            dist/Zetflix-${{ steps.meta.outputs.version }}.dmg
+            release/appcast.xml

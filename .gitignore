@@ -1,0 +1,7 @@
+*.log
+dist/
+.sparkle/
+app/.build/
+app/.swiftpm/
+.DS_Store
+node_modules/
