@@ -108,10 +108,11 @@ the first track. Stremio's native player exposes the audio picker.
   `.interkh.com` hosts to `.showvid.ws`, and supplies the required User-Agent.
 - **Session management** — idle timeout, TTL cleanup, max-session pruning, and
   shutdown cancellation.
-- **Immediate total duration** — while ffmpeg is still generating an episode or
-  film, the daemon serves a full-length VOD playlist so Stremio/libmpv shows the
-  correct duration and supports seeking; requests for not-yet-generated segments
-  wait briefly for ffmpeg.
+- **Chunked parallel transcoding + fast seek** — sessions are split into 40s
+  chunks (10 segments) processed by `ZF_CHUNK_WORKERS` ffmpeg workers. A full
+  synthetic VOD playlist gives Stremio the correct duration immediately. Seeking
+  to an ungenerated position starts that chunk at high priority; segment requests
+  wait for the requested chunk instead of all preceding footage.
 
 ## Architecture
 
@@ -173,6 +174,7 @@ Environment variables:
 | `ZF_SESSION_TTL_MS` | `86400000` | Completed-session cache TTL |
 | `ZF_CLEANUP_INTERVAL_MS` | `30000` | Cleanup loop interval |
 | `ZF_PREFETCH_CONCURRENCY` | `16` | Parallel DASH source prefetch workers |
+| `ZF_CHUNK_WORKERS` | `3` | Parallel chunk transcode workers (seek requests add a priority worker) |
 
 ## Development
 

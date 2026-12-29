@@ -25,6 +25,7 @@ type Config struct {
 	SessionTTL        time.Duration
 	CleanupInterval   time.Duration
 	PrefetchWorkers   int
+	ChunkWorkers      int
 	AudioIndex        *int
 	Timezone          *time.Location
 	BaseURL           string
@@ -141,6 +142,7 @@ func loadConfig() *Config {
 		SessionTTL:        envDurationMS("ZF_SESSION_TTL_MS", 24*time.Hour),
 		CleanupInterval:   envDurationMS("ZF_CLEANUP_INTERVAL_MS", 30*time.Second),
 		PrefetchWorkers:   envInt("ZF_PREFETCH_CONCURRENCY", 16),
+		ChunkWorkers:      envInt("ZF_CHUNK_WORKERS", 3),
 		AudioIndex:        audioIndex,
 		Timezone:          tz,
 		BaseURL:           base,

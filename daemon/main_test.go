@@ -21,7 +21,7 @@ func testCfg() *Config {
 		VideoMaxrate: "10M", VideoBufsize: "16M",
 		CacheRoot: "/tmp/zf-test", MaxSessions: 4,
 		IdleTimeout: 5 * time.Minute, SessionTTL: 24 * time.Hour,
-		CleanupInterval: 30 * time.Second, PrefetchWorkers: 4,
+		CleanupInterval: 30 * time.Second, PrefetchWorkers: 4, ChunkWorkers: 2,
 		Timezone: tz, BaseURL: "https://zetflix.run/",
 	}
 }
@@ -137,7 +137,7 @@ func TestMpdDurationAndSyntheticPlaylist(t *testing.T) {
 	for _, tc := range []struct {
 		dur  float64
 		segs int
-	}{{3643.555908, 911}, {3494.740967, 874}, {10356.970703, 2590}} {
+	}{{3643.555908, 910}, {3494.740967, 873}, {10356.970703, 2587}} {
 		pl := syntheticPlaylist(tc.dur)
 		if !strings.Contains(pl, "#EXT-X-ENDLIST") || !strings.HasPrefix(pl, "#EXTM3U") {
 			t.Fatalf("bad playlist: %s", pl[:80])

@@ -636,6 +636,12 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 	if sess != nil {
 		sess.touch()
 	}
+	var meta DashMeta
+	chunked := false
+	if sess != nil {
+		meta = sess.getMeta()
+		chunked = meta.Chunked && meta.Duration > 0
+	}
 	p := filepath.Join(a.cfg.CacheRoot, key, streamDir, file)
 	if file == "index.m3u8" {
 		origin := r.Header.Get("Origin")
@@ -647,6 +653,13 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 			rangeLog = " range=" + rg
 		}
 		logInfo("[dash] %s %s playlist origin=%s%s", key, streamDir, origin, rangeLog)
+		if chunked {
+			text := syntheticPlaylist(meta.Duration)
+			if text != "" {
+				sendBufferWithRange(w, r, []byte(text), "application/vnd.apple.mpegurl", "no-cache")
+				return
+			}
+		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			sendJSON(w, http.StatusNotFound, map[string]any{"err": "not found"})
@@ -656,7 +669,7 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 		if strings.Contains(text, "#EXT-X-ENDLIST") {
 			text = strings.ReplaceAll(text, "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-PLAYLIST-TYPE:VOD")
 		} else if sess != nil && !sess.isAborted() {
-			if meta := sess.getMeta(); meta.Duration > 0 {
+			if meta.Duration > 0 {
 				if full := syntheticPlaylist(meta.Duration); full != "" {
 					text = full
 				}
@@ -669,6 +682,12 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 	}
 	if sm := reSegNumber.FindStringSubmatch(file); sm != nil && sess != nil {
 		idx, _ := strconv.Atoi(sm[1])
+		if chunked {
+			chunk := idx / chunkSegments
+			totalChunks := totalChunkCount(meta.Duration)
+			a.dash.ensureChunk(sess, chunk, totalChunks)
+			p = filepath.Join(a.cfg.CacheRoot, key, "chunks", strconv.Itoa(chunk), streamDir, file)
+		}
 		sess.lastSegMu.Lock()
 		if sess.lastSeg == nil {
 			sess.lastSeg = map[string]int{}
