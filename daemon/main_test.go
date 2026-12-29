@@ -127,6 +127,27 @@ func TestDatedBase(t *testing.T) {
 	}
 }
 
+func TestMpdDurationAndSyntheticPlaylist(t *testing.T) {
+	if got := parseMpdDuration(`<MPD mediaPresentationDuration="PT1H2M3.5S">`); got < 3723.49 || got > 3723.51 {
+		t.Fatalf("duration=%v", got)
+	}
+	if got := parseMpdDuration(`<MPD mediaPresentationDuration="PT3643.555908S">`); got < 3643.55 || got > 3643.56 {
+		t.Fatalf("duration=%v", got)
+	}
+	for _, tc := range []struct {
+		dur  float64
+		segs int
+	}{{3643.555908, 911}, {3494.740967, 874}, {10356.970703, 2590}} {
+		pl := syntheticPlaylist(tc.dur)
+		if !strings.Contains(pl, "#EXT-X-ENDLIST") || !strings.HasPrefix(pl, "#EXTM3U") {
+			t.Fatalf("bad playlist: %s", pl[:80])
+		}
+		if n := strings.Count(pl, ".ts\n"); n != tc.segs {
+			t.Fatalf("duration %.3f: segments=%d want %d", tc.dur, n, tc.segs)
+		}
+	}
+}
+
 func TestDashSessionKey(t *testing.T) {
 	cfg := testCfg()
 	cfg.VideoCodec = "hevc"

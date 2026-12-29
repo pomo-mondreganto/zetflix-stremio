@@ -20,7 +20,7 @@ import (
 	"unicode"
 )
 
-var version = "1.1.1"
+var version = "1.1.2"
 
 type App struct {
 	cfg     *Config
@@ -655,6 +655,12 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 		text := string(raw)
 		if strings.Contains(text, "#EXT-X-ENDLIST") {
 			text = strings.ReplaceAll(text, "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-PLAYLIST-TYPE:VOD")
+		} else if sess != nil && !sess.isAborted() {
+			if meta := sess.getMeta(); meta.Duration > 0 {
+				if full := syntheticPlaylist(meta.Duration); full != "" {
+					text = full
+				}
+			}
 		} else if !strings.Contains(text, "#EXT-X-START:") {
 			text = strings.Replace(text, "#EXTM3U", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0", 1)
 		}
@@ -677,6 +683,9 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 		}
 		sess.lastSeg[streamDir] = idx
 		sess.lastSegMu.Unlock()
+	}
+	if sess != nil {
+		_ = waitForSegment(r.Context(), sess, p, 20*time.Second)
 	}
 	serveLocalFile(w, r, p, "video/mp2t", "public, max-age=3600")
 }

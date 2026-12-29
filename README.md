@@ -108,6 +108,10 @@ the first track. Stremio's native player exposes the audio picker.
   `.interkh.com` hosts to `.showvid.ws`, and supplies the required User-Agent.
 - **Session management** — idle timeout, TTL cleanup, max-session pruning, and
   shutdown cancellation.
+- **Immediate total duration** — while ffmpeg is still generating an episode or
+  film, the daemon serves a full-length VOD playlist so Stremio/libmpv shows the
+  correct duration and supports seeking; requests for not-yet-generated segments
+  wait briefly for ffmpeg.
 
 ## Architecture
 

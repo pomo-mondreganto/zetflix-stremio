@@ -44,6 +44,8 @@ var (
 	rePipeK          = regexp.MustCompile(`(?i)kor|korean|корей`)
 	rePipeR          = regexp.MustCompile(`(?i)оригинал|рус|russian|hdrezka|lostfilm|newstudio|tvshows|novafilm|rezka|дубл|дубляж`)
 	reAllowedHost    = []string{".showvid.ws", ".interkh.com"}
+	reMPDDuration    = regexp.MustCompile(`mediaPresentationDuration="([^"]+)"`)
+	reISODuration    = regexp.MustCompile(`^PT(?:([0-9]+(?:\.[0-9]+)?)H)?(?:([0-9]+(?:\.[0-9]+)?)M)?(?:([0-9]+(?:\.[0-9]+)?)S)?$`)
 )
 
 type DashMeta struct {
@@ -57,6 +59,7 @@ type DashMeta struct {
 	AudioCount   int      `json:"audioCount"`
 	AudioNames   []string `json:"audioNames"`
 	DefaultAudio int      `json:"defaultAudio"`
+	Duration     float64  `json:"duration,omitempty"`
 	CreatedAt    int64    `json:"createdAt"`
 }
 
@@ -214,6 +217,98 @@ func parseMpdVideo(mpd string) *MpdVideo {
 		}
 	}
 	return best
+}
+
+func parseMpdDuration(mpd string) float64 {
+	m := reMPDDuration.FindStringSubmatch(mpd)
+	if m == nil {
+		return 0
+	}
+	iso := reISODuration.FindStringSubmatch(strings.TrimSpace(m[1]))
+	if iso == nil {
+		return 0
+	}
+	total := 0.0
+	if iso[1] != "" {
+		if v, err := strconv.ParseFloat(iso[1], 64); err == nil {
+			total += v * 3600
+		}
+	}
+	if iso[2] != "" {
+		if v, err := strconv.ParseFloat(iso[2], 64); err == nil {
+			total += v * 60
+		}
+	}
+	if iso[3] != "" {
+		if v, err := strconv.ParseFloat(iso[3], 64); err == nil {
+			total += v
+		}
+	}
+	return total
+}
+
+// syntheticPlaylist exposes the full known duration while ffmpeg is still
+// producing segments. ffmpeg's HLS muxer produces 4.004s segments with a
+// 3.5035s segment every 125 segments; the final segment carries the remainder.
+func syntheticPlaylist(duration float64) string {
+	if duration <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	elapsed := 0.0
+	for i := 0; ; i++ {
+		d := 4.004
+		if i > 0 && i%125 == 0 {
+			d = 3.5035
+		}
+		if elapsed+d >= duration {
+			rem := duration - elapsed
+			if rem > 0.001 {
+				fmt.Fprintf(&b, "#EXTINF:%.6f,\nseg_%05d.ts\n", rem, i)
+			}
+			break
+		}
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\nseg_%05d.ts\n", d, i)
+		elapsed += d
+	}
+	b.WriteString("#EXT-X-ENDLIST\n")
+	return b.String()
+}
+
+func waitForSegment(ctx context.Context, sess *DashSession, file string, timeout time.Duration) bool {
+	if _, err := os.Stat(file); err == nil {
+		return true
+	}
+	if sess == nil {
+		return false
+	}
+	status, _, _, running, _ := sess.snapshot()
+	if !running || sess.isAborted() || (status != "starting" && status != "running") {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-sess.ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-ticker.C:
+			if _, err := os.Stat(file); err == nil {
+				return true
+			}
+			status, _, _, running, _ := sess.snapshot()
+			if !running || sess.isAborted() || status == "failed" || status == "complete" {
+				return false
+			}
+		}
+	}
 }
 
 func guessAudioLang(name string) string {
@@ -805,6 +900,7 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 		AudioCount:   audioCount,
 		AudioNames:   audioNames,
 		DefaultAudio: defaultAudio,
+		Duration:     parseMpdDuration(mpdText),
 		CreatedAt:    nowMillis(),
 	}
 	if meta.Bandwidth == 0 {
