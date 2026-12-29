@@ -680,13 +680,23 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 		sendBufferWithRange(w, r, []byte(text), "application/vnd.apple.mpegurl", "no-cache")
 		return
 	}
+	waited := false
 	if sm := reSegNumber.FindStringSubmatch(file); sm != nil && sess != nil {
 		idx, _ := strconv.Atoi(sm[1])
 		if chunked {
 			chunk := idx / chunkSegments
 			totalChunks := totalChunkCount(meta.Duration)
-			a.dash.ensureChunk(sess, chunk, totalChunks)
+			streamNum, _ := strconv.Atoi(strings.TrimPrefix(streamDir, "stream_"))
 			p = filepath.Join(a.cfg.CacheRoot, key, "chunks", strconv.Itoa(chunk), streamDir, file)
+			if streamNum == 0 || (meta.AudioCount > 0 && streamNum-1 == meta.DefaultAudio) {
+				a.dash.ensureChunk(sess, chunk, totalChunks)
+				_ = waitForSegment(r.Context(), sess, p, 20*time.Second)
+			} else if streamNum >= 1 && streamNum-1 < meta.AudioCount {
+				audioIdx := streamNum - 1
+				a.dash.ensureAudioChunk(sess, audioIdx, chunk, totalChunks)
+				_ = waitForAudioSegment(r.Context(), sess, audioIdx, chunk, p, 20*time.Second)
+			}
+			waited = true
 		}
 		sess.lastSegMu.Lock()
 		if sess.lastSeg == nil {
@@ -703,7 +713,7 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 		sess.lastSeg[streamDir] = idx
 		sess.lastSegMu.Unlock()
 	}
-	if sess != nil {
+	if !waited && sess != nil {
 		_ = waitForSegment(r.Context(), sess, p, 20*time.Second)
 	}
 	serveLocalFile(w, r, p, "video/mp2t", "public, max-age=3600")

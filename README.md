@@ -47,7 +47,7 @@ drag **Zetflix** onto the **Applications** shortcut, and open it.
 
 ### Build from source
 
-Requirements: macOS 13+, Swift toolchain, Go 1.26+, and an ffmpeg binary with
+Requirements: macOS 13+, Swift toolchain, Go 1.27+, and an ffmpeg binary with
 `h264_videotoolbox`, `hevc_videotoolbox`, and `aac_at` (Stremio's bundled ffmpeg
 is detected automatically).
 
@@ -108,11 +108,13 @@ the first track. Stremio's native player exposes the audio picker.
   `.interkh.com` hosts to `.showvid.ws`, and supplies the required User-Agent.
 - **Session management** — idle timeout, TTL cleanup, max-session pruning, and
   shutdown cancellation.
-- **Chunked parallel transcoding + fast seek** — sessions are split into 40s
-  chunks (10 segments) processed by `ZF_CHUNK_WORKERS` ffmpeg workers. A full
+- **Chunked parallel transcoding + fast seek** — sessions are split into 20s
+  chunks (5 segments) processed by `ZF_CHUNK_WORKERS` ffmpeg workers. A full
   synthetic VOD playlist gives Stremio the correct duration immediately. Seeking
-  to an ungenerated position starts that chunk at high priority; segment requests
-  wait for the requested chunk instead of all preceding footage.
+  to an ungenerated position prefetches that chunk's source, starts a priority
+  worker, and waits only for the requested chunk instead of all preceding
+  footage. Only the default audio track is generated with video; other audio
+  tracks are transcoded lazily when selected.
 
 ## Architecture
 

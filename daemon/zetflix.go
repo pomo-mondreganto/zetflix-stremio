@@ -1,13 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -592,7 +593,7 @@ func parseEmbed(html string) EmbedData {
 					seasons = append(seasons, Season{Season: seasonNum, Episodes: eps})
 				}
 			}
-			sort.SliceStable(seasons, func(i, j int) bool { return seasons[i].Season < seasons[j].Season })
+			slices.SortStableFunc(seasons, func(a, b Season) int { return cmp.Compare(a.Season, b.Season) })
 			if len(seasons) > 0 {
 				out.Seasons = seasons
 			}
@@ -973,11 +974,11 @@ func (z *Zetflix) getMeta(ctx context.Context, kind, id string) (*MetaDetail, er
 							})
 						}
 					}
-					sort.SliceStable(videos, func(i, j int) bool {
-						if videos[i].Season != videos[j].Season {
-							return videos[i].Season < videos[j].Season
+					slices.SortStableFunc(videos, func(a, b Video) int {
+						if c := cmp.Compare(a.Season, b.Season); c != 0 {
+							return c
 						}
-						return videos[i].Episode < videos[j].Episode
+						return cmp.Compare(a.Episode, b.Episode)
 					})
 					if len(videos) > 0 {
 						meta.Videos = videos
@@ -1136,7 +1137,7 @@ func (z *Zetflix) findBestZetflixMatch(ctx context.Context, kind, title string, 
 		}
 		scoredItems[idx] = scored{item: item, score: score}
 	}
-	sort.SliceStable(scoredItems, func(i, j int) bool { return scoredItems[i].score > scoredItems[j].score })
+	slices.SortStableFunc(scoredItems, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
 	return &scoredItems[0].item
 }
 
@@ -1185,11 +1186,11 @@ func (z *Zetflix) getStreamsForImdb(ctx context.Context, kind string, parsed *Vi
 		return nil
 	}
 	videos := append([]Video(nil), siteMeta.Videos...)
-	sort.SliceStable(videos, func(i, j int) bool {
-		if videos[i].Season != videos[j].Season {
-			return videos[i].Season < videos[j].Season
+	slices.SortStableFunc(videos, func(a, b Video) int {
+		if c := cmp.Compare(a.Season, b.Season); c != 0 {
+			return c
 		}
-		return videos[i].Episode < videos[j].Episode
+		return cmp.Compare(a.Episode, b.Episode)
 	})
 	var chosen *Video
 	for i := range videos {

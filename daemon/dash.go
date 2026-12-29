@@ -14,7 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +51,7 @@ var (
 
 const (
 	segmentDuration = 4.004
-	chunkSegments   = 10
+	chunkSegments   = 5
 	chunkDuration   = segmentDuration * chunkSegments
 )
 
@@ -72,27 +72,30 @@ type DashMeta struct {
 }
 
 type DashSession struct {
-	Key        string
-	Dir        string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	metaMu     sync.RWMutex
-	meta       DashMeta
-	stateMu    sync.Mutex
-	status     string
-	complete   bool
-	ready      bool
-	errMsg     string
-	stderrTail string
-	running    bool
-	aborted    bool
-	pid        int
-	startedAt  int64
-	lastAccess atomic.Int64
-	lastSegMu  sync.Mutex
-	lastSeg    map[string]int
-	chunkMu    sync.Mutex
-	chunks     map[int]*chunkState
+	Key         string
+	Dir         string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	metaMu      sync.RWMutex
+	meta        DashMeta
+	stateMu     sync.Mutex
+	status      string
+	complete    bool
+	ready       bool
+	errMsg      string
+	stderrTail  string
+	running     bool
+	aborted     bool
+	pid         int
+	startedAt   int64
+	lastAccess  atomic.Int64
+	lastSegMu   sync.Mutex
+	lastSeg     map[string]int
+	chunkMu     sync.Mutex
+	chunks      map[int]*chunkState
+	audioChunks map[int]map[int]*chunkState
+	sourceVideo []string
+	sourceAudio [][]string
 }
 
 type chunkState struct {
@@ -344,6 +347,33 @@ func (s *DashSession) recordChunk(k int, errMsg string) (done, failed int) {
 	return done, failed
 }
 
+func waitForAudioSegment(ctx context.Context, sess *DashSession, audioIdx, k int, file string, timeout time.Duration) bool {
+	if _, err := os.Stat(file); err == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-sess.ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-ticker.C:
+			if _, err := os.Stat(file); err == nil {
+				return true
+			}
+			if st, ok := sess.audioChunkStatus(audioIdx, k); ok && st == "failed" {
+				return false
+			}
+		}
+	}
+}
+
 func waitForSegment(ctx context.Context, sess *DashSession, file string, timeout time.Duration) bool {
 	if _, err := os.Stat(file); err == nil {
 		return true
@@ -430,22 +460,22 @@ type mpdRep struct {
 	entries     []mpdEntry
 }
 
-func parsePrefetchURLs(mpd, mpdURL string) ([]string, int) {
+func parsePrefetchTracks(mpd, mpdURL string) ([]string, [][]string) {
 	baseRaw := ""
 	if m := reBaseURL.FindStringSubmatch(mpd); m != nil {
 		baseRaw = strings.TrimSpace(m[1])
 	}
 	parsedMPD, err := url.Parse(mpdURL)
 	if err != nil {
-		return nil, 0
+		return nil, nil
 	}
 	resolved, err := parsedMPD.Parse(baseRaw)
 	if err != nil {
-		return nil, 0
+		return nil, nil
 	}
 	norm, err := normalizeUpstreamURL(resolved.String())
 	if err != nil {
-		return nil, 0
+		return nil, nil
 	}
 	base := norm.String()
 	if !strings.HasSuffix(base, "/") {
@@ -527,9 +557,8 @@ func parsePrefetchURLs(mpd, mpdURL string) ([]string, int) {
 			audioReps = append(audioReps, r)
 		}
 	}
-	audioCount := len(audioReps)
 	if bestVideo == nil {
-		return nil, audioCount
+		return nil, nil
 	}
 
 	build := func(rep *mpdRep) []string {
@@ -555,6 +584,10 @@ func parsePrefetchURLs(mpd, mpdURL string) ([]string, int) {
 	for _, r := range audioReps {
 		audioLists = append(audioLists, build(r))
 	}
+	return videoURLs, audioLists
+}
+
+func interleaveURLs(videoURLs []string, audioLists [][]string) []string {
 	maxLen := len(videoURLs)
 	for _, a := range audioLists {
 		if len(a) > maxLen {
@@ -572,7 +605,12 @@ func parsePrefetchURLs(mpd, mpdURL string) ([]string, int) {
 			}
 		}
 	}
-	return out, audioCount
+	return out
+}
+
+func parsePrefetchURLs(mpd, mpdURL string) ([]string, int) {
+	videoURLs, audioLists := parsePrefetchTracks(mpd, mpdURL)
+	return interleaveURLs(videoURLs, audioLists), len(audioLists)
 }
 
 func rewriteMPD(mpd, mpdURL, localBase, key string) (string, int) {
@@ -626,7 +664,7 @@ func (m *DashManager) pruneCache(keepKey string) {
 		}
 		dirs = append(dirs, dirInfo{name: e.Name(), path: p, mtime: mt})
 	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].mtime.Before(dirs[j].mtime) })
+	slices.SortFunc(dirs, func(a, b dirInfo) int { return a.mtime.Compare(b.mtime) })
 	count := len(dirs)
 	for _, d := range dirs {
 		if count <= m.cfg.MaxSessions {
@@ -810,6 +848,62 @@ func detectAudioEncoder(ctx context.Context, ffmpeg string) string {
 	return audioEncoderVal
 }
 
+func (s *DashSession) claimAudioChunk(audioIdx, k int) bool {
+	s.chunkMu.Lock()
+	defer s.chunkMu.Unlock()
+	if s.audioChunks == nil {
+		s.audioChunks = map[int]map[int]*chunkState{}
+	}
+	m := s.audioChunks[audioIdx]
+	if m == nil {
+		m = map[int]*chunkState{}
+		s.audioChunks[audioIdx] = m
+	}
+	if _, ok := m[k]; ok {
+		return false
+	}
+	m[k] = &chunkState{status: "running"}
+	return true
+}
+
+func (s *DashSession) recordAudioChunk(audioIdx, k int, errMsg string) {
+	s.chunkMu.Lock()
+	defer s.chunkMu.Unlock()
+	if s.audioChunks == nil {
+		s.audioChunks = map[int]map[int]*chunkState{}
+	}
+	m := s.audioChunks[audioIdx]
+	if m == nil {
+		m = map[int]*chunkState{}
+		s.audioChunks[audioIdx] = m
+	}
+	st := m[k]
+	if st == nil {
+		st = &chunkState{}
+		m[k] = st
+	}
+	if errMsg == "" {
+		st.status = "done"
+	} else {
+		st.status = "failed"
+		st.err = errMsg
+	}
+}
+
+func (s *DashSession) audioChunkStatus(audioIdx, k int) (string, bool) {
+	s.chunkMu.Lock()
+	defer s.chunkMu.Unlock()
+	m := s.audioChunks[audioIdx]
+	if m == nil {
+		return "", false
+	}
+	st := m[k]
+	if st == nil {
+		return "", false
+	}
+	return st.status, true
+}
+
 func (m *DashManager) waitForReady(ctx context.Context, sess *DashSession) error {
 	deadline := time.NewTimer(45 * time.Second)
 	defer deadline.Stop()
@@ -856,8 +950,12 @@ func (m *DashManager) waitForReady(ctx context.Context, sess *DashSession) error
 			}
 			allReady := true
 			if meta.Chunked {
-				for i := 0; i < streamCount; i++ {
-					p := filepath.Join(sess.Dir, "chunks", "0", fmt.Sprintf("stream_%d", i), "seg_00000.ts")
+				needed := []int{0}
+				if meta.AudioCount > 0 {
+					needed = append(needed, meta.DefaultAudio+1)
+				}
+				for _, streamIdx := range needed {
+					p := filepath.Join(sess.Dir, "chunks", "0", fmt.Sprintf("stream_%d", streamIdx), "seg_00000.ts")
 					if st, err := os.Stat(p); err != nil || st.Size() == 0 {
 						allReady = false
 						break
@@ -962,12 +1060,24 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 	if best == nil {
 		return nil, errors.New("no video track in DASH manifest")
 	}
-	prefetchURLs, audioCount := parsePrefetchURLs(mpdText, upstream.String())
+	videoURLs, audioLists := parsePrefetchTracks(mpdText, upstream.String())
+	audioCount := len(audioLists)
 	defaultAudio := 0
 	if audioCount > 0 && requestedAudio >= 0 && requestedAudio < audioCount {
 		defaultAudio = requestedAudio
 	}
 	audioNames := mergeAudioNames(nil, requestedNames, audioCount)
+	duration := parseMpdDuration(mpdText)
+	var prefetchURLs []string
+	if duration > 0 {
+		if audioCount > 0 {
+			prefetchURLs = interleaveURLs(videoURLs, [][]string{audioLists[defaultAudio]})
+		} else {
+			prefetchURLs = interleaveURLs(videoURLs, nil)
+		}
+	} else {
+		prefetchURLs = interleaveURLs(videoURLs, audioLists)
+	}
 
 	localBase := fmt.Sprintf("http://127.0.0.1:%d", m.cfg.Port)
 	rewritten, replaced := rewriteMPD(mpdText, upstream.String(), localBase, key)
@@ -988,8 +1098,8 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 		AudioCount:   audioCount,
 		AudioNames:   audioNames,
 		DefaultAudio: defaultAudio,
-		Duration:     parseMpdDuration(mpdText),
-		Chunked:      parseMpdDuration(mpdText) > 0,
+		Duration:     duration,
+		Chunked:      duration > 0,
 		CreatedAt:    nowMillis(),
 	}
 	if meta.Bandwidth == 0 {
@@ -999,7 +1109,7 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 	if err := os.WriteFile(filepath.Join(dir, "session.json"), metaRaw, 0644); err != nil {
 		return nil, err
 	}
-	for i := 0; i <= audioCount; i++ {
+	for i := range audioCount + 1 {
 		if err := os.MkdirAll(filepath.Join(dir, fmt.Sprintf("stream_%d", i)), 0755); err != nil {
 			return nil, err
 		}
@@ -1008,7 +1118,7 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 		return nil, errors.New("ffmpeg not found (set ZF_FFMPEG)")
 	}
 	if meta.Chunked {
-		return m.startChunkedSession(ctx, key, dir, meta, prefetchURLs)
+		return m.startChunkedSession(ctx, key, dir, meta, prefetchURLs, videoURLs, audioLists)
 	}
 
 	sessionCtx, sessionCancel := context.WithCancel(m.ctx)
@@ -1128,11 +1238,13 @@ func (m *DashManager) startSession(ctx context.Context, key, dir, dashURL string
 	return sess, nil
 }
 
-func (m *DashManager) startChunkedSession(ctx context.Context, key, dir string, meta DashMeta, prefetchURLs []string) (*DashSession, error) {
+func (m *DashManager) startChunkedSession(ctx context.Context, key, dir string, meta DashMeta, prefetchURLs, videoURLs []string, audioLists [][]string) (*DashSession, error) {
 	sessionCtx, sessionCancel := context.WithCancel(m.ctx)
 	sess := &DashSession{
 		Key: key, Dir: dir, ctx: sessionCtx, cancel: sessionCancel, meta: meta,
-		status: "starting", running: true, startedAt: nowMillis(), chunks: map[int]*chunkState{},
+		status: "starting", running: true, startedAt: nowMillis(),
+		chunks: map[int]*chunkState{}, audioChunks: map[int]map[int]*chunkState{},
+		sourceVideo: videoURLs, sourceAudio: audioLists,
 	}
 	sess.lastAccess.Store(nowMillis())
 	m.sessionsMu.Lock()
@@ -1147,16 +1259,9 @@ func (m *DashManager) startChunkedSession(ctx context.Context, key, dir string, 
 	}
 	logInfo("[dash] %s started (%dx%d, %s, %d audio tracks, default %d, %d chunks, %d workers)",
 		key, meta.Width, meta.Height, meta.VCodec, meta.AudioCount, meta.DefaultAudio,
-		totalChunks, maxInt(1, m.cfg.ChunkWorkers))
+		totalChunks, max(1, m.cfg.ChunkWorkers))
 	go m.scheduleChunks(sess, totalChunks)
 	return sess, nil
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func (m *DashManager) ensureChunk(sess *DashSession, k, totalChunks int) {
@@ -1204,17 +1309,73 @@ func (m *DashManager) scheduleChunks(sess *DashSession, totalChunks int) {
 	}
 }
 
-func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
+func (m *DashManager) ensureAudioChunk(sess *DashSession, audioIdx, k, totalChunks int) {
+	if sess == nil || audioIdx < 0 || k < 0 || k >= totalChunks || sess.isAborted() {
+		return
+	}
 	meta := sess.getMeta()
-	if !meta.Chunked || meta.Duration <= 0 || m.cfg.FFmpeg == "" {
-		m.failSession(sess, "chunked session missing duration or ffmpeg")
+	if audioIdx == meta.DefaultAudio {
+		m.ensureChunk(sess, k, totalChunks)
 		return
 	}
-	totalSegs := totalSegmentCount(meta.Duration)
-	startSeg := k * chunkSegments
-	if startSeg >= totalSegs {
+	if sess.ctx.Err() != nil {
 		return
 	}
+	if !sess.claimAudioChunk(audioIdx, k) {
+		return
+	}
+	go m.executeAudioChunk(sess, audioIdx, k, totalChunks)
+}
+
+func (m *DashManager) prefetchChunkSource(sess *DashSession, k int, meta DashMeta, audioIdx int, includeVideo bool) {
+	if k <= 0 || meta.Duration <= 0 || sess.ctx.Err() != nil {
+		return
+	}
+	f0 := float64(k) * chunkDuration / meta.Duration
+	f1 := (float64(k)*chunkDuration + chunkDuration) / meta.Duration
+	urls := []string{}
+	const margin = 6
+	addTrack := func(list []string) {
+		if len(list) == 0 {
+			return
+		}
+		start := int(f0*float64(len(list))) - margin
+		end := int(f1*float64(len(list))) + margin + 1
+		if start < 0 {
+			start = 0
+		}
+		if end > len(list) {
+			end = len(list)
+		}
+		urls = append(urls, list[start:end]...)
+	}
+	if includeVideo {
+		addTrack(sess.sourceVideo)
+	}
+	if audioIdx >= 0 && audioIdx < len(sess.sourceAudio) {
+		addTrack(sess.sourceAudio[audioIdx])
+	}
+	if len(urls) == 0 {
+		return
+	}
+	sem := make(chan struct{}, max(4, min(m.cfg.PrefetchWorkers, 24)))
+	var wg sync.WaitGroup
+	for _, u := range urls {
+		select {
+		case <-sess.ctx.Done():
+			wg.Wait()
+			return
+		case sem <- struct{}{}:
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			_, _ = m.fetchSourceToCache(sess.ctx, sess.Key, u)
+		})
+	}
+	wg.Wait()
+}
+
+func (m *DashManager) chunkArgs(sess *DashSession, meta DashMeta, k, totalChunks, audioIdx int) ([]string, string) {
 	startTime := float64(k) * chunkDuration
 	chunkDur := chunkDuration
 	if k == totalChunks-1 {
@@ -1224,62 +1385,56 @@ func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
 		}
 		chunkDur = rem + 0.5
 	}
-	chunkDir := filepath.Join(sess.Dir, "chunks", strconv.Itoa(k))
-	audioEncoder := detectAudioEncoder(m.ctx, m.cfg.FFmpeg)
+	streamIdx := 0
+	if audioIdx >= 0 {
+		streamIdx = audioIdx + 1
+	}
+	streamDir := filepath.Join(sess.Dir, "chunks", strconv.Itoa(k), fmt.Sprintf("stream_%d", streamIdx))
 	args := []string{
 		"-nostdin", "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,http,https,tcp,tls,crypto,data",
 		"-ss", fmt.Sprintf("%.3f", startTime),
 		"-t", fmt.Sprintf("%.3f", chunkDur),
 		"-i", filepath.Join(sess.Dir, "manifest.mpd"),
-		"-map", fmt.Sprintf("0:v:%d", meta.VIndex),
 	}
-	varParts := []string{"v:0"}
-	if meta.AudioCount > 0 {
-		varParts[0] = "v:0,agroup:aud"
-	}
-	for i := 0; i < meta.AudioCount; i++ {
-		args = append(args, "-map", fmt.Sprintf("0:a:%d", i))
-		part := fmt.Sprintf("a:%d,agroup:aud", i)
-		name := ""
-		if i < len(meta.AudioNames) {
-			name = meta.AudioNames[i]
-		}
-		if lang := guessAudioLang(name); lang != "" {
-			part += ",language:" + lang
-		}
-		if i == meta.DefaultAudio {
-			part += ",default:yes"
-		}
-		varParts = append(varParts, part)
-	}
-	args = append(args,
-		"-c:v", m.cfg.VideoEncoder,
-		"-tag:v", m.cfg.VideoVCodecTag,
-		"-b:v", m.cfg.VideoBitrate,
-		"-maxrate", m.cfg.VideoMaxrate,
-		"-bufsize", m.cfg.VideoBufsize,
-	)
-	if meta.AudioCount > 0 {
-		args = append(args, "-c:a", audioEncoder, "-b:a", "192k", "-ac", "2")
+	if audioIdx < 0 {
+		args = append(args,
+			"-map", fmt.Sprintf("0:v:%d", meta.VIndex),
+			"-an",
+			"-c:v", m.cfg.VideoEncoder,
+			"-tag:v", m.cfg.VideoVCodecTag,
+			"-b:v", m.cfg.VideoBitrate,
+			"-maxrate", m.cfg.VideoMaxrate,
+			"-bufsize", m.cfg.VideoBufsize,
+		)
+	} else {
+		audioEncoder := detectAudioEncoder(m.ctx, m.cfg.FFmpeg)
+		args = append(args,
+			"-map", fmt.Sprintf("0:a:%d", audioIdx),
+			"-vn",
+			"-c:a", audioEncoder,
+			"-b:a", "192k",
+			"-ac", "2",
+		)
 	}
 	args = append(args,
 		"-f", "hls",
 		"-hls_time", "4",
 		"-hls_flags", "temp_file",
 		"-hls_playlist_type", "event",
-		"-hls_segment_filename", filepath.Join(chunkDir, "stream_%v", "seg_%05d.ts"),
-		"-start_number", strconv.Itoa(startSeg),
-		"-var_stream_map", strings.Join(varParts, " "),
-		filepath.Join(chunkDir, "stream_%v", "index.m3u8"),
+		"-hls_segment_filename", filepath.Join(streamDir, "seg_%05d.ts"),
+		"-start_number", strconv.Itoa(k*chunkSegments),
+		filepath.Join(streamDir, "index.m3u8"),
 	)
+	return args, streamDir
+}
 
+func (m *DashManager) runChunkPart(sess *DashSession, meta DashMeta, k, totalChunks, audioIdx int) error {
+	args, streamDir := m.chunkArgs(sess, meta, k, totalChunks, audioIdx)
 	runOnce := func() error {
-		_ = os.RemoveAll(chunkDir)
-		for i := 0; i <= meta.AudioCount; i++ {
-			if err := os.MkdirAll(filepath.Join(chunkDir, fmt.Sprintf("stream_%d", i)), 0755); err != nil {
-				return err
-			}
+		_ = os.RemoveAll(streamDir)
+		if err := os.MkdirAll(streamDir, 0755); err != nil {
+			return err
 		}
 		cmd := exec.CommandContext(sess.ctx, m.cfg.FFmpeg, args...)
 		cmd.Stdin = nil
@@ -1293,17 +1448,48 @@ func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
 		}
 		return cmd.Run()
 	}
-
 	err := runOnce()
 	if err != nil && sess.ctx.Err() == nil && !sess.isAborted() {
-		logWarn("[dash] %s chunk %d failed: %v; retrying", sess.Key, k, err)
+		logWarn("[dash] %s chunk %d stream %d failed: %v; retrying", sess.Key, k, audioIdx, err)
 		err = runOnce()
 	}
+	return err
+}
+
+func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
+	meta := sess.getMeta()
+	if !meta.Chunked || meta.Duration <= 0 || m.cfg.FFmpeg == "" {
+		m.failSession(sess, "chunked session missing duration or ffmpeg")
+		return
+	}
+	totalSegs := totalSegmentCount(meta.Duration)
+	if k*chunkSegments >= totalSegs {
+		return
+	}
+	m.prefetchChunkSource(sess, k, meta, meta.DefaultAudio, true)
 	if sess.ctx.Err() != nil || sess.isAborted() {
 		return
 	}
-	if err != nil {
-		m.failSession(sess, fmt.Sprintf("chunk %d failed: %v", k, err))
+	var wg sync.WaitGroup
+	var videoErr, audioErr error
+	wg.Go(func() {
+		videoErr = m.runChunkPart(sess, meta, k, totalChunks, -1)
+	})
+	if meta.AudioCount > 0 {
+		wg.Go(func() {
+			audioErr = m.runChunkPart(sess, meta, k, totalChunks, meta.DefaultAudio)
+		})
+	}
+	wg.Wait()
+	if sess.ctx.Err() != nil || sess.isAborted() {
+		return
+	}
+	if videoErr != nil {
+		m.failSession(sess, fmt.Sprintf("chunk %d video failed: %v", k, videoErr))
+		return
+	}
+	if audioErr != nil {
+		m.failSession(sess, fmt.Sprintf("chunk %d audio failed: %v", k, audioErr))
 		return
 	}
 	done, failed := sess.recordChunk(k, "")
@@ -1313,6 +1499,27 @@ func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
 	if done == totalChunks {
 		m.completeSession(sess)
 	}
+}
+
+func (m *DashManager) executeAudioChunk(sess *DashSession, audioIdx, k, totalChunks int) {
+	meta := sess.getMeta()
+	if !meta.Chunked || meta.Duration <= 0 || m.cfg.FFmpeg == "" {
+		sess.recordAudioChunk(audioIdx, k, "invalid session")
+		return
+	}
+	m.prefetchChunkSource(sess, k, meta, audioIdx, false)
+	if sess.ctx.Err() != nil || sess.isAborted() {
+		return
+	}
+	if err := m.runChunkPart(sess, meta, k, totalChunks, audioIdx); err != nil {
+		if sess.ctx.Err() != nil || sess.isAborted() {
+			return
+		}
+		logWarn("[dash] %s audio %d chunk %d failed: %v", sess.Key, audioIdx, k, err)
+		sess.recordAudioChunk(audioIdx, k, err.Error())
+		return
+	}
+	sess.recordAudioChunk(audioIdx, k, "")
 }
 
 func (m *DashManager) failSession(sess *DashSession, msg string) {
