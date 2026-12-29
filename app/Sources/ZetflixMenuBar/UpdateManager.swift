@@ -1,13 +1,14 @@
 import AppKit
-import Foundation
+import Observation
 import Sparkle
 
-final class UpdateManager: NSObject, ObservableObject {
-    private var controller: SPUStandardUpdaterController!
-    private var configured = false
+@MainActor
+@Observable
+final class UpdateManager {
+    private let controller: SPUStandardUpdaterController
+    private let configured: Bool
 
-    override init() {
-        super.init()
+    init() {
         let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? ""
         configured = !feed.isEmpty && !feed.contains("OWNER/REPO") && !feed.contains("REPLACE")
         controller = SPUStandardUpdaterController(

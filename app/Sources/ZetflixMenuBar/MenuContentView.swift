@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 struct MenuContentView: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var updates: UpdateManager
+    @Environment(AppModel.self) private var model
+    @Environment(UpdateManager.self) private var updates
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -11,7 +11,7 @@ struct MenuContentView: View {
 
         if let error = model.lastError {
             Text(error)
-                .foregroundColor(.red)
+                .foregroundStyle(.red)
         }
 
         Divider()

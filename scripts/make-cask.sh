@@ -25,7 +25,7 @@ cask "zetflix" do
   homepage "${REPO_URL}"
 
   auto_updates true
-  depends_on macos: :ventura
+  depends_on macos: :tahoe
 
   app "Zetflix.app"
 

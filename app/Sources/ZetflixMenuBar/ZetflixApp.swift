@@ -2,14 +2,14 @@ import SwiftUI
 
 @main
 struct ZetflixApp: App {
-    @StateObject private var model = AppModel()
-    @StateObject private var updates = UpdateManager()
+    @State private var model = AppModel()
+    @State private var updates = UpdateManager()
 
     var body: some Scene {
         MenuBarExtra {
             MenuContentView()
-                .environmentObject(model)
-                .environmentObject(updates)
+                .environment(model)
+                .environment(updates)
         } label: {
             Image(systemName: model.isRunning ? "play.circle.fill" : "stop.circle")
                 .accessibilityLabel("Zetflix")
@@ -18,8 +18,8 @@ struct ZetflixApp: App {
 
         Window("Zetflix Settings", id: "settings") {
             SettingsView()
-                .environmentObject(model)
-                .environmentObject(updates)
+                .environment(model)
+                .environment(updates)
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 520, height: 680)

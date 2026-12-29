@@ -1,6 +1,6 @@
 import Foundation
 
-struct AppSettings: Codable, Equatable {
+struct AppSettings: Codable, Equatable, Sendable {
     var port: Int = 7077
     var bindLAN: Bool = false
     var encoder: String = "hevc" // "h264" or "hevc"
@@ -25,7 +25,7 @@ struct AppSettings: Codable, Equatable {
     }
 }
 
-struct DaemonPaths {
+struct DaemonPaths: Sendable {
     let daemonDir: URL
     let binary: URL
     let ffmpeg: URL

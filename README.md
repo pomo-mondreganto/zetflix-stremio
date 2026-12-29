@@ -47,7 +47,7 @@ drag **Zetflix** onto the **Applications** shortcut, and open it.
 
 ### Build from source
 
-Requirements: macOS 13+, Swift toolchain, Go 1.27+, and an ffmpeg binary with
+Requirements: macOS 26+, Swift 6.3 toolchain, Go 1.27+, and an ffmpeg binary with
 `h264_videotoolbox`, `hevc_videotoolbox`, and `aac_at` (Stremio's bundled ffmpeg
 is detected automatically).
 

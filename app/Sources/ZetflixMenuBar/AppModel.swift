@@ -1,23 +1,22 @@
 import AppKit
-import Combine
 import Foundation
+import Observation
 
-final class AppModel: ObservableObject {
-    @Published var settings: AppSettings
-    @Published private(set) var isRunning = false
-    @Published private(set) var agentInstalled = false
-    @Published private(set) var agentLoaded = false
-    @Published private(set) var cacheSize = "—"
-    @Published private(set) var logs = ""
-    @Published var lastError: String?
-    @Published var infoMessage: String?
+@MainActor
+@Observable
+final class AppModel {
+    var settings: AppSettings
+    private(set) var isRunning = false
+    private(set) var agentInstalled = false
+    private(set) var agentLoaded = false
+    private(set) var cacheSize = "—"
+    private(set) var logs = ""
+    var lastError: String?
+    var infoMessage: String?
 
     private let daemon = DaemonController()
     private static let lastBuildKey = "ZetflixLastLaunchedBuild"
     private static let serviceInstalledKey = "ZetflixServiceInstalled"
-    private var healthTimer: Timer?
-    private var cacheTimer: Timer?
-    private var healthInFlight = false
 
     init() {
         settings = AppSettings.load()
@@ -26,24 +25,23 @@ final class AppModel: ObservableObject {
         refreshCacheSize()
         refreshLogs()
 
-        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-            self?.pollHealth()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollHealth()
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        healthTimer = timer
-
-        let cache = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
-            self?.refreshCacheSize()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.refreshCacheSize()
+                try? await Task.sleep(for: .seconds(15))
+            }
         }
-        RunLoop.main.add(cache, forMode: .common)
-        cacheTimer = cache
-
-        pollHealth()
-    }
-
-    deinit {
-        healthTimer?.invalidate()
-        cacheTimer?.invalidate()
+        Task { [weak self] in
+            await self?.pollHealth()
+        }
     }
 
     private func restartServiceOnUpdateIfNeeded() {
@@ -95,45 +93,44 @@ final class AppModel: ObservableObject {
         agentLoaded = daemon.isAgentLoaded
     }
 
-    private func pollHealth() {
-        guard !healthInFlight, let url = URL(string: "http://127.0.0.1:\(settings.port)/health") else {
+    private func pollHealth() async {
+        guard let url = URL(string: "http://127.0.0.1:\(settings.port)/health") else {
             return
         }
-        healthInFlight = true
         var request = URLRequest(url: url)
         request.timeoutInterval = 1.5
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.healthInFlight = false
-                self.isRunning = ok
-                self.agentInstalled = self.daemon.isAgentInstalled
-                self.agentLoaded = self.daemon.isAgentLoaded
-            }
-        }.resume()
+        let ok: Bool
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            ok = (response as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            ok = false
+        }
+        isRunning = ok
+        agentInstalled = daemon.isAgentInstalled
+        agentLoaded = daemon.isAgentLoaded
     }
 
     func refreshCacheSize() {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            let bytes = self.daemon.cacheSizeBytes()
-            let formatter = ByteCountFormatter()
-            formatter.countStyle = .file
-            let text = formatter.string(fromByteCount: bytes)
-            DispatchQueue.main.async {
-                self.cacheSize = text
+        let daemon = daemon
+        Task.detached(priority: .utility) { [weak self] in
+            let text = ByteCountFormatter.string(
+                fromByteCount: daemon.cacheSizeBytes(),
+                countStyle: .file
+            )
+            await MainActor.run {
+                self?.cacheSize = text
             }
         }
     }
 
     func refreshLogs() {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            let text = self.daemon.tailLog()
-            DispatchQueue.main.async {
-                self.logs = text
+        let daemon = daemon
+        Task.detached(priority: .utility) { [weak self] in
+            let text = daemon.tailLog()
+            await MainActor.run {
+                self?.logs = text
             }
         }
     }
@@ -156,7 +153,7 @@ final class AppModel: ObservableObject {
         report(error)
         if error == nil {
             infoMessage = "Settings applied; daemon restarted."
-            pollHealth()
+            Task { await pollHealth() }
         }
     }
 
@@ -167,7 +164,7 @@ final class AppModel: ObservableObject {
         report(error)
         if error == nil {
             infoMessage = "Service installed and started."
-            pollHealth()
+            Task { await pollHealth() }
         }
     }
 
@@ -176,7 +173,7 @@ final class AppModel: ObservableObject {
         let error = daemon.start(settings: settings)
         if error == nil { markServiceInstalled(true) }
         report(error)
-        if error == nil { pollHealth() }
+        if error == nil { Task { await pollHealth() } }
     }
 
     func stopDaemon() {
@@ -193,7 +190,7 @@ final class AppModel: ObservableObject {
         let error = daemon.restart(settings: settings)
         if error == nil { markServiceInstalled(true) }
         report(error)
-        if error == nil { pollHealth() }
+        if error == nil { Task { await pollHealth() } }
     }
 
     func toggleDaemon() {

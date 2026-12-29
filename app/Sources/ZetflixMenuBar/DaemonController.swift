@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 
-final class DaemonController {
+struct DaemonController: Sendable {
     let label = "org.zetflix.stremio"
-    private let fm = FileManager.default
+    private var fm: FileManager { .default }
 
     var domain: String { "user/\(getuid())" }
     var agentPlistURL: URL {
@@ -69,7 +69,6 @@ final class DaemonController {
             ("ZF_VIDEO_CODEC", settings.encoder),
             ("ZF_VIDEO_BITRATE", settings.bitrate),
             ("ZETFLIX_TZ", "Europe/Moscow"),
-            ("NODE_ENV", "production"),
         ]
         let envXML = env
             .map { "<key>\(xmlEscape($0.0))</key><string>\(xmlEscape($0.1))</string>" }
@@ -131,12 +130,10 @@ final class DaemonController {
             return "Could not write LaunchAgent: \(error.localizedDescription)"
         }
 
-        // Remove any previous job in either domain, then bootstrap into the user domain.
         launchctl(["bootout", "gui/\(getuid())/\(label)"])
         launchctl(["bootout", "\(domain)/\(label)"])
         let (bootStatus, bootOutput) = launchctl(["bootstrap", domain, agentPlistURL.path])
         if bootStatus != 0 {
-            // A job that is already loaded can make bootstrap fail; try a kickstart anyway.
             let (kickStatus, kickOutput) = launchctl(["kickstart", "-k", "\(domain)/\(label)"])
             if kickStatus != 0 {
                 return "launchctl bootstrap failed: \(bootOutput.isEmpty ? kickOutput : bootOutput)"
@@ -226,12 +223,14 @@ final class DaemonController {
         return lines.suffix(maxLines).joined(separator: "\n")
     }
 
+    @MainActor
     func openInstallPage(port: Int) {
         if let url = URL(string: "http://127.0.0.1:\(port)/") {
             NSWorkspace.shared.open(url)
         }
     }
 
+    @MainActor
     func copyAddonURL(port: Int) {
         let value = "http://127.0.0.1:\(port)/manifest.json"
         NSPasteboard.general.clearContents()

@@ -1,12 +1,13 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var updates: UpdateManager
+    @Environment(AppModel.self) private var model
+    @Environment(UpdateManager.self) private var updates
 
     private let bitrateOptions = ["4M", "6M", "8M", "10M"]
 
     var body: some View {
+        @Bindable var model = model
         Form {
             Section("Service") {
                 HStack(spacing: 8) {
@@ -92,7 +93,7 @@ struct SettingsView: View {
                 }
                 .frame(height: 120)
                 .background(Color(nsColor: .textBackgroundColor))
-                .cornerRadius(4)
+                .clipShape(.rect(cornerRadius: 4))
                 HStack {
                     Button("Refresh Logs") { model.refreshLogs() }
                     Spacer()
