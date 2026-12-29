@@ -20,7 +20,7 @@ import (
 	"unicode"
 )
 
-var version = "1.1.2"
+var version = "1.1.3"
 
 type App struct {
 	cfg     *Config

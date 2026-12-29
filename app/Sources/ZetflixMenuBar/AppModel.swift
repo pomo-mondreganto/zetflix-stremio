@@ -13,6 +13,8 @@ final class AppModel: ObservableObject {
     @Published var infoMessage: String?
 
     private let daemon = DaemonController()
+    private static let lastBuildKey = "ZetflixLastLaunchedBuild"
+    private static let serviceInstalledKey = "ZetflixServiceInstalled"
     private var healthTimer: Timer?
     private var cacheTimer: Timer?
     private var healthInFlight = false
@@ -20,6 +22,7 @@ final class AppModel: ObservableObject {
     init() {
         settings = AppSettings.load()
         refreshState()
+        restartServiceOnUpdateIfNeeded()
         refreshCacheSize()
         refreshLogs()
 
@@ -41,6 +44,33 @@ final class AppModel: ObservableObject {
     deinit {
         healthTimer?.invalidate()
         cacheTimer?.invalidate()
+    }
+
+    private func restartServiceOnUpdateIfNeeded() {
+        let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let lastBuild = UserDefaults.standard.string(forKey: Self.lastBuildKey)
+        let previouslyInstalled = UserDefaults.standard.bool(forKey: Self.serviceInstalledKey)
+        let installedNow = daemon.isAgentInstalled
+
+        UserDefaults.standard.set(currentBuild, forKey: Self.lastBuildKey)
+        if previouslyInstalled || installedNow {
+            UserDefaults.standard.set(true, forKey: Self.serviceInstalledKey)
+        }
+
+        guard let lastBuild, lastBuild != currentBuild else { return }
+        guard previouslyInstalled || installedNow else { return }
+
+        let error = daemon.installAndStart(settings: settings)
+        refreshState()
+        if let error {
+            lastError = "Could not restart service after update: \(error)"
+        } else {
+            infoMessage = "Service restarted for updated version."
+        }
+    }
+
+    private func markServiceInstalled(_ installed: Bool) {
+        UserDefaults.standard.set(installed, forKey: Self.serviceInstalledKey)
     }
 
     var statusText: String {
@@ -122,6 +152,7 @@ final class AppModel: ObservableObject {
         }
         settings.save()
         let error = daemon.installAndStart(settings: settings)
+        if error == nil { markServiceInstalled(true) }
         report(error)
         if error == nil {
             infoMessage = "Settings applied; daemon restarted."
@@ -132,6 +163,7 @@ final class AppModel: ObservableObject {
     func installAgent() {
         settings.save()
         let error = daemon.installAndStart(settings: settings)
+        if error == nil { markServiceInstalled(true) }
         report(error)
         if error == nil {
             infoMessage = "Service installed and started."
@@ -142,6 +174,7 @@ final class AppModel: ObservableObject {
     func startDaemon() {
         settings.save()
         let error = daemon.start(settings: settings)
+        if error == nil { markServiceInstalled(true) }
         report(error)
         if error == nil { pollHealth() }
     }
@@ -158,6 +191,7 @@ final class AppModel: ObservableObject {
     func restartDaemon() {
         settings.save()
         let error = daemon.restart(settings: settings)
+        if error == nil { markServiceInstalled(true) }
         report(error)
         if error == nil { pollHealth() }
     }
@@ -172,6 +206,7 @@ final class AppModel: ObservableObject {
 
     func uninstallAgent() {
         let error = daemon.uninstallAgent()
+        if error == nil { markServiceInstalled(false) }
         report(error)
         if error == nil {
             isRunning = false
