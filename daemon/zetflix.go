@@ -975,10 +975,7 @@ func (z *Zetflix) getMeta(ctx context.Context, kind, id string) (*MetaDetail, er
 						}
 					}
 					slices.SortStableFunc(videos, func(a, b Video) int {
-						if c := cmp.Compare(a.Season, b.Season); c != 0 {
-							return c
-						}
-						return cmp.Compare(a.Episode, b.Episode)
+						return cmp.Or(cmp.Compare(a.Season, b.Season), cmp.Compare(a.Episode, b.Episode))
 					})
 					if len(videos) > 0 {
 						meta.Videos = videos
@@ -1187,10 +1184,7 @@ func (z *Zetflix) getStreamsForImdb(ctx context.Context, kind string, parsed *Vi
 	}
 	videos := append([]Video(nil), siteMeta.Videos...)
 	slices.SortStableFunc(videos, func(a, b Video) int {
-		if c := cmp.Compare(a.Season, b.Season); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Episode, b.Episode)
+		return cmp.Or(cmp.Compare(a.Season, b.Season), cmp.Compare(a.Episode, b.Episode))
 	})
 	var chosen *Video
 	for i := range videos {
