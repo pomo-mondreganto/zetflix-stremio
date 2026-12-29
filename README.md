@@ -109,12 +109,14 @@ the first track. Stremio's native player exposes the audio picker.
 - **Session management** — idle timeout, TTL cleanup, max-session pruning, and
   shutdown cancellation.
 - **Chunked parallel transcoding + fast seek** — sessions are split into 20s
-  chunks (5 segments) processed by `ZF_CHUNK_WORKERS` ffmpeg workers. A full
-  synthetic VOD playlist gives Stremio the correct duration immediately. Seeking
-  to an ungenerated position prefetches that chunk's source, starts a priority
-  worker, and waits only for the requested chunk instead of all preceding
-  footage. Only the default audio track is generated with video; other audio
-  tracks are transcoded lazily when selected.
+  chunks (5 segments) processed by `ZF_CHUNK_WORKERS` ffmpeg workers (VideoToolbox
+  concurrency capped at 2 with retry/backoff validation). A full synthetic VOD
+  playlist gives Stremio the correct duration immediately. Chunks carry global
+  PTS offsets so seeking and playback across chunk boundaries are seamless.
+  Seeking to an ungenerated position prefetches that chunk's source, starts a
+  priority worker, and waits only for the requested chunk instead of all
+  preceding footage. Only the default audio track is generated with video; other
+  audio tracks are transcoded lazily when selected.
 
 ## Architecture
 
@@ -176,7 +178,7 @@ Environment variables:
 | `ZF_SESSION_TTL_MS` | `86400000` | Completed-session cache TTL |
 | `ZF_CLEANUP_INTERVAL_MS` | `30000` | Cleanup loop interval |
 | `ZF_PREFETCH_CONCURRENCY` | `16` | Parallel DASH source prefetch workers |
-| `ZF_CHUNK_WORKERS` | `3` | Parallel chunk transcode workers (seek requests add a priority worker) |
+| `ZF_CHUNK_WORKERS` | `2` | Parallel chunk transcode workers (VideoToolbox encodes capped at 2; seek requests prioritized) |
 
 ## Development
 

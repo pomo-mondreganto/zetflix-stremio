@@ -171,6 +171,7 @@ type DashManager struct {
 	startingLock map[string]*sync.Mutex
 	sourceMu     sync.Mutex
 	sourceLocks  map[string]*sync.Mutex
+	videoSem     chan struct{}
 }
 
 func newDashManager(cfg *Config, client *http.Client, ctx context.Context) *DashManager {
@@ -181,6 +182,7 @@ func newDashManager(cfg *Config, client *http.Client, ctx context.Context) *Dash
 		sessions:     map[string]*DashSession{},
 		startingLock: map[string]*sync.Mutex{},
 		sourceLocks:  map[string]*sync.Mutex{},
+		videoSem:     make(chan struct{}, 2),
 	}
 }
 
@@ -1396,6 +1398,7 @@ func (m *DashManager) chunkArgs(sess *DashSession, meta DashMeta, k, totalChunks
 		"-ss", fmt.Sprintf("%.3f", startTime),
 		"-t", fmt.Sprintf("%.3f", chunkDur),
 		"-i", filepath.Join(sess.Dir, "manifest.mpd"),
+		"-output_ts_offset", fmt.Sprintf("%.3f", startTime),
 	}
 	if audioIdx < 0 {
 		args = append(args,
@@ -1429,31 +1432,79 @@ func (m *DashManager) chunkArgs(sess *DashSession, meta DashMeta, k, totalChunks
 	return args, streamDir
 }
 
+func chunkExpectedSegments(meta DashMeta, k int) int {
+	totalSegs := totalSegmentCount(meta.Duration)
+	start := k * chunkSegments
+	n := chunkSegments
+	if start+n > totalSegs {
+		n = totalSegs - start
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n
+}
+
+func chunkPartComplete(meta DashMeta, k, audioIdx int, streamDir string) bool {
+	n := chunkExpectedSegments(meta, k)
+	if n <= 0 {
+		return false
+	}
+	startSeg := k * chunkSegments
+	for i := 0; i < n; i++ {
+		p := filepath.Join(streamDir, fmt.Sprintf("seg_%05d.ts", startSeg+i))
+		if st, err := os.Stat(p); err != nil || st.Size() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *DashManager) runChunkPart(sess *DashSession, meta DashMeta, k, totalChunks, audioIdx int) error {
 	args, streamDir := m.chunkArgs(sess, meta, k, totalChunks, audioIdx)
-	runOnce := func() error {
+	backoff := []time.Duration{0, 700 * time.Millisecond, 1500 * time.Millisecond, 2500 * time.Millisecond}
+	var lastErr error
+	for attempt, delay := range backoff {
+		if attempt > 0 {
+			logWarn("[dash] %s chunk %d stream %d attempt %d failed: %v; retrying", sess.Key, k, audioIdx, attempt, lastErr)
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-sess.ctx.Done():
+				timer.Stop()
+				return sess.ctx.Err()
+			}
+		}
 		_ = os.RemoveAll(streamDir)
 		if err := os.MkdirAll(streamDir, 0755); err != nil {
-			return err
+			lastErr = err
+			continue
 		}
 		cmd := exec.CommandContext(sess.ctx, m.cfg.FFmpeg, args...)
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		logFile, logErr := os.OpenFile(filepath.Join(sess.Dir, "ffmpeg.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 		if logErr == nil {
-			defer logFile.Close()
 			cmd.Stderr = io.MultiWriter(logFile, &sessionTailWriter{sess: sess})
 		} else {
 			cmd.Stderr = &sessionTailWriter{sess: sess}
 		}
-		return cmd.Run()
+		err := cmd.Run()
+		if logErr == nil {
+			_ = logFile.Close()
+		}
+		if err == nil && chunkPartComplete(meta, k, audioIdx, streamDir) {
+			return nil
+		}
+		if err == nil {
+			err = fmt.Errorf("ffmpeg completed without all expected segments")
+		}
+		lastErr = err
+		if sess.ctx.Err() != nil || sess.isAborted() {
+			return sess.ctx.Err()
+		}
 	}
-	err := runOnce()
-	if err != nil && sess.ctx.Err() == nil && !sess.isAborted() {
-		logWarn("[dash] %s chunk %d stream %d failed: %v; retrying", sess.Key, k, audioIdx, err)
-		err = runOnce()
-	}
-	return err
+	return lastErr
 }
 
 func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
@@ -1473,6 +1524,12 @@ func (m *DashManager) executeChunk(sess *DashSession, k, totalChunks int) {
 	var wg sync.WaitGroup
 	var videoErr, audioErr error
 	wg.Go(func() {
+		select {
+		case m.videoSem <- struct{}{}:
+			defer func() { <-m.videoSem }()
+		case <-sess.ctx.Done():
+			return
+		}
 		videoErr = m.runChunkPart(sess, meta, k, totalChunks, -1)
 	})
 	if meta.AudioCount > 0 {

@@ -85,7 +85,9 @@ func sendJSON(w http.ResponseWriter, status int, obj any) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
-	w.Header().Set("Cache-Control", "max-age=60")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "max-age=60")
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }
@@ -688,13 +690,22 @@ func (a *App) serveDashFile(w http.ResponseWriter, r *http.Request, pathname str
 			totalChunks := totalChunkCount(meta.Duration)
 			streamNum, _ := strconv.Atoi(strings.TrimPrefix(streamDir, "stream_"))
 			p = filepath.Join(a.cfg.CacheRoot, key, "chunks", strconv.Itoa(chunk), streamDir, file)
+			ready := false
 			if streamNum == 0 || (meta.AudioCount > 0 && streamNum-1 == meta.DefaultAudio) {
 				a.dash.ensureChunk(sess, chunk, totalChunks)
-				_ = waitForSegment(r.Context(), sess, p, 20*time.Second)
+				ready = waitForSegment(r.Context(), sess, p, 30*time.Second)
 			} else if streamNum >= 1 && streamNum-1 < meta.AudioCount {
 				audioIdx := streamNum - 1
 				a.dash.ensureAudioChunk(sess, audioIdx, chunk, totalChunks)
-				_ = waitForAudioSegment(r.Context(), sess, audioIdx, chunk, p, 20*time.Second)
+				ready = waitForAudioSegment(r.Context(), sess, audioIdx, chunk, p, 30*time.Second)
+			}
+			if !ready {
+				if _, err := os.Stat(p); err != nil {
+					w.Header().Set("Retry-After", "1")
+					w.Header().Set("Cache-Control", "no-cache")
+					sendJSON(w, http.StatusServiceUnavailable, map[string]any{"err": "segment pending"})
+					return
+				}
 			}
 			waited = true
 		}
